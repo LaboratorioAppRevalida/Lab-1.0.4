@@ -1,18 +1,20 @@
 /**
- * missionRulesEngine.ts — FASE 2
+ * missionRulesEngine.ts
  *
- * Engine genérica e expansível para avaliação de missões com conditions JSONB.
+ * Engine genérica e expansível para missões com conditions JSONB.
+ * FASE 2 + FASE A: suporta 7 tipos de regra.
  *
- * Funções:
- *   matchRule()              — verifica se uma sessão satisfaz uma regra
- *   evaluateRule()           — avalia uma regra contra o histórico completo
- *   evaluateMissionProgress()— avalia todas as regras de uma missão
+ * Tipos suportados:
+ *   station_completed   — estações com filtros de área / papel / multiplayer
+ *   session_count       — contagem de sessões por área
+ *   login_streak        — streak de login (localStorage)
+ *   average_score       — sessões com nota média ≥ X
+ *   min_score           — sessões com nota individual ≥ X
+ *   multiplayer_count   — sessões multiplayer
+ *   time_spent_minutes  — total de minutos treinados por área
  *
- * Compatibilidade:
- *   Missões sem `conditions` → sistema legado (trigger_type/trigger_value)
- *   Missões com `conditions` → esta engine
- *
- * NÃO toca: XP, sessões, realtime, multiplayer, auth, rankings, storage.
+ * ZERO any · ZERO loops infinitos · ZERO regressões
+ * NÃO toca: XP, sessões, realtime, multiplayer, auth, rankings.
  */
 
 import type { SavedSession } from "@/contexts/TrainingContext";
@@ -22,89 +24,183 @@ import type {
   RuleProgress,
   ConditionProgress,
 } from "@/types/missions";
-import { inferArea } from "@/lib/gamificationStorage";
+import { inferArea, loginStreak } from "@/lib/gamificationStorage";
 
-// ── Helpers de rótulo legível ─────────────────────────────────────────────────
+// ── Helpers internos ──────────────────────────────────────────────────────────
 
-function ruleLabel(rule: MissionRule): string {
-  if (rule.type === "station_completed") {
-    const parts: string[] = [];
-    if (rule.area) parts.push(rule.area);
-    if (rule.role === "paciente") parts.push("como paciente");
-    if (rule.role === "medico")   parts.push("como médico");
-    if (rule.multiplayer)         parts.push("multiplayer");
-    return parts.length > 0 ? parts.join(" · ") : "Estações";
-  }
-  return "Condição";
+/** Converte notaTotal/notaMaxima para escala 0–10. */
+function sessionScore(s: SavedSession): number {
+  return s.notaMaxima > 0 ? (s.notaTotal / s.notaMaxima) * 10 : 0;
 }
 
-// ── matchRule ─────────────────────────────────────────────────────────────────
+/** Verifica se uma sessão foi multiplayer. */
+function isMultiplayerSession(s: SavedSession): boolean {
+  return (
+    s.partnerName !== "Modo Solo" &&
+    s.partnerName !== ""          &&
+    s.partnerName !== "__solo__"
+  );
+}
+
+// ── Rótulos legíveis (FASE D) ─────────────────────────────────────────────────
+
+function ruleLabel(rule: MissionRule): string {
+  switch (rule.type) {
+    case "station_completed": {
+      const parts: string[] = [];
+      if (rule.area) parts.push(rule.area);
+      if (rule.role === "paciente") parts.push("como paciente");
+      if (rule.role === "medico")   parts.push("como médico");
+      if (rule.multiplayer)         parts.push("multiplayer");
+      return parts.length > 0 ? parts.join(" · ") : "Estações";
+    }
+    case "session_count": {
+      const parts: string[] = ["Sessões"];
+      if (rule.area) parts.unshift(rule.area);
+      return parts.join(" · ");
+    }
+    case "login_streak":
+      return `Login consecutivo · ${rule.days} dias`;
+    case "average_score": {
+      const base = `Média ≥ ${rule.minimum}`;
+      return rule.area ? `${base} · ${rule.area}` : base;
+    }
+    case "min_score":
+      return `Nota ≥ ${rule.minimum}`;
+    case "multiplayer_count":
+      return "Multiplayer";
+    case "time_spent_minutes": {
+      const base = "Tempo de treino";
+      return rule.area ? `${base} · ${rule.area}` : base;
+    }
+  }
+}
+
+// ── matchRule — usado apenas por station_completed ────────────────────────────
 
 /**
- * Verifica se uma sessão satisfaz os filtros de uma regra.
- * Retorna true se a sessão conta para a regra.
+ * Verifica se uma sessão satisfaz uma regra station_completed.
+ * Retorna false para qualquer outro tipo (não é um erro — simplesmente
+ * os outros tipos não operam por filtro de sessão individual).
  */
 export function matchRule(session: SavedSession, rule: MissionRule): boolean {
-  if (rule.type === "station_completed") {
-    // Filtro por área
-    if (rule.area !== undefined && rule.area !== "") {
-      const sessionArea = inferArea(session.checklistTitle);
-      if (sessionArea !== rule.area) return false;
-    }
-    // Filtro por papel (role)
-    if (rule.role !== undefined) {
-      if (session.role !== rule.role) return false;
-    }
-    // Filtro por multiplayer
-    if (rule.multiplayer !== undefined) {
-      const isMultiplayer =
-        session.partnerName !== "Modo Solo" &&
-        session.partnerName !== "" &&
-        session.partnerName !== "__solo__";
-      if (isMultiplayer !== rule.multiplayer) return false;
-    }
-    return true;
+  if (rule.type !== "station_completed") return false;
+
+  if (rule.area !== undefined && rule.area !== "") {
+    const sessionArea = inferArea(session.checklistTitle);
+    if (sessionArea !== rule.area) return false;
   }
-  // Tipos futuros: retornar false por segurança até implementação
-  return false;
+  if (rule.role !== undefined) {
+    if (session.role !== rule.role) return false;
+  }
+  if (rule.multiplayer !== undefined) {
+    if (isMultiplayerSession(session) !== rule.multiplayer) return false;
+  }
+  return true;
 }
 
 // ── evaluateRule ──────────────────────────────────────────────────────────────
 
 /**
- * Avalia uma única regra contra o histórico completo de sessões.
- * Retorna o progresso atual, target e se foi concluída.
+ * Avalia uma única regra contra o histórico completo.
+ *
+ * Cada tipo de regra usa sua própria lógica de avaliação:
+ *
+ *   station_completed   → filtra sessões pelo matchRule()
+ *   session_count       → conta sessões por área
+ *   login_streak        → lê loginStreak() do localStorage
+ *   average_score       → conta sessões com nota média ≥ minimum na área
+ *   min_score           → conta sessões com nota individual ≥ minimum
+ *   multiplayer_count   → conta sessões multiplayer
+ *   time_spent_minutes  → soma tempoMin das sessões na área
  */
 export function evaluateRule(
   rule: MissionRule,
   history: SavedSession[],
 ): RuleProgress {
-  const matching = history.filter((s) => matchRule(s, rule)).length;
-  const target  = rule.count;
-  const current = Math.min(matching, target);
+  let current = 0;
+  let target  = 0;
+
+  switch (rule.type) {
+    case "station_completed": {
+      const matching = history.filter((s) => matchRule(s, rule)).length;
+      target  = rule.count;
+      current = Math.min(matching, target);
+      break;
+    }
+
+    case "session_count": {
+      const filtered = rule.area
+        ? history.filter((s) => inferArea(s.checklistTitle) === rule.area)
+        : history;
+      target  = rule.count;
+      current = Math.min(filtered.length, target);
+      break;
+    }
+
+    case "login_streak": {
+      target  = rule.days;
+      current = Math.min(loginStreak(), target);
+      break;
+    }
+
+    case "average_score": {
+      const filtered = rule.area
+        ? history.filter((s) => inferArea(s.checklistTitle) === rule.area)
+        : history;
+      const qualifying = filtered.filter(
+        (s) => s.notaMaxima > 0 && sessionScore(s) >= rule.minimum,
+      ).length;
+      target  = rule.count;
+      current = Math.min(qualifying, target);
+      break;
+    }
+
+    case "min_score": {
+      const qualifying = history.filter(
+        (s) => s.notaMaxima > 0 && sessionScore(s) >= rule.minimum,
+      ).length;
+      target  = rule.count;
+      current = Math.min(qualifying, target);
+      break;
+    }
+
+    case "multiplayer_count": {
+      const mp = history.filter(isMultiplayerSession).length;
+      target  = rule.count;
+      current = Math.min(mp, target);
+      break;
+    }
+
+    case "time_spent_minutes": {
+      const filtered = rule.area
+        ? history.filter((s) => inferArea(s.checklistTitle) === rule.area)
+        : history;
+      const total = filtered.reduce((acc, s) => acc + (s.tempoMin ?? 0), 0);
+      target  = rule.minutes;
+      current = Math.min(total, target);
+      break;
+    }
+  }
 
   return {
     rule,
     label:   ruleLabel(rule),
     current,
     target,
-    done:    matching >= target,
+    done:    current >= target && target > 0,
   };
 }
 
 // ── evaluateMissionProgress ───────────────────────────────────────────────────
 
 /**
- * Avalia todas as regras de uma missão contra o histórico completo.
+ * Avalia todas as regras de uma MissionConditions contra o histórico.
  *
- * Recebe:
- *   conditions  — objeto MissionConditions da missão
- *   history     — histórico de sessões do usuário
+ * A missão está concluída (allDone = true) somente quando
+ * TODAS as regras estão individualmente concluídas.
  *
- * Retorna:
- *   ConditionProgress com progresso por regra, total e flag allDone
- *
- * A missão está completa apenas quando TODAS as regras estão satisfeitas.
+ * Compatível com qualquer combinação de tipos de regra.
  */
 export function evaluateMissionProgress(
   conditions: MissionConditions,
@@ -113,8 +209,8 @@ export function evaluateMissionProgress(
   const rules = conditions.rules.map((rule) => evaluateRule(rule, history));
 
   const allDone       = rules.length > 0 && rules.every((r) => r.done);
-  const totalProgress = rules.reduce((sum, r) => sum + r.current, 0);
-  const totalTarget   = rules.reduce((sum, r) => sum + r.target,  0);
+  const totalProgress = rules.reduce((acc, r) => acc + r.current, 0);
+  const totalTarget   = rules.reduce((acc, r) => acc + r.target,  0);
   const pct = totalTarget > 0
     ? Math.min(100, Math.round((totalProgress / totalTarget) * 100))
     : 0;
@@ -125,8 +221,8 @@ export function evaluateMissionProgress(
 // ── parseConditions ───────────────────────────────────────────────────────────
 
 /**
- * Parse seguro do JSONB vindo do banco.
- * Retorna null se o valor for inválido ou vazio.
+ * Parse seguro de um valor JSONB vindo do Supabase.
+ * Retorna null se inválido, vazio ou sem regras.
  */
 export function parseConditions(raw: unknown): MissionConditions | null {
   if (!raw || typeof raw !== "object") return null;

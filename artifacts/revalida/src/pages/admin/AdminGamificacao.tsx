@@ -51,8 +51,27 @@ import {
   toggleEventActive,
   type DbEvent, type EventInput, type EventType,
 } from "@/lib/eventService";
-import type { MissionConditions, MissionRule } from "@/types/missions";
-import { MISSION_AREAS } from "@/types/missions";
+import type { MissionConditions, MissionRule, MissionRuleType } from "@/types/missions";
+import { MISSION_AREAS, RULE_TYPE_LABELS } from "@/types/missions";
+
+// ── Helpers para o editor de condições ───────────────────────────────────────
+
+const RULE_TYPE_OPTIONS = Object.entries(RULE_TYPE_LABELS) as [MissionRuleType, string][];
+
+function defaultRule(type: MissionRuleType): MissionRule {
+  switch (type) {
+    case "station_completed":  return { type, count: 1 };
+    case "session_count":      return { type, count: 5 };
+    case "login_streak":       return { type, days: 7 };
+    case "average_score":      return { type, minimum: 8, count: 3 };
+    case "min_score":          return { type, minimum: 8, count: 3 };
+    case "multiplayer_count":  return { type, count: 5 };
+    case "time_spent_minutes": return { type, minutes: 60 };
+  }
+}
+
+const SEL_CLS =
+  "mt-1 w-full h-8 rounded-md border border-input bg-background px-2 text-xs focus:outline-none focus:ring-2 focus:ring-ring";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -400,16 +419,8 @@ function MissoesTab() {
                 <span className="text-muted-foreground font-normal normal-case">(opcional)</span>
               </Label>
               <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-7 gap-1 text-xs"
-                onClick={() =>
-                  setConditionRules([
-                    ...conditionRules,
-                    { type: "station_completed", count: 1 },
-                  ])
-                }
+                type="button" size="sm" variant="outline" className="h-7 gap-1 text-xs"
+                onClick={() => setConditionRules([...conditionRules, defaultRule("station_completed")])}
               >
                 <Plus className="w-3 h-3" /> Adicionar Regra
               </Button>
@@ -421,96 +432,164 @@ function MissoesTab() {
               </p>
             ) : (
               <div className="flex flex-col gap-2">
-                {conditionRules.map((rule, i) => (
-                  <div
-                    key={i}
-                    className="grid grid-cols-[1fr_1fr_auto_72px_32px] gap-2 items-end p-3 rounded-xl border border-border/60 bg-muted/30"
-                  >
-                    {/* Área */}
-                    <div>
-                      <Label className="text-[10px]">Área</Label>
-                      <select
-                        value={rule.area ?? ""}
-                        onChange={(e) => {
-                          const next = [...conditionRules];
-                          next[i] = { ...next[i], area: e.target.value || undefined };
-                          setConditionRules(next);
-                        }}
-                        className="mt-1 w-full h-8 rounded-md border border-input bg-background px-2 text-xs focus:outline-none focus:ring-2 focus:ring-ring"
-                      >
-                        <option value="">Qualquer</option>
-                        {MISSION_AREAS.map((a) => (
-                          <option key={a} value={a}>{a}</option>
-                        ))}
-                      </select>
-                    </div>
+                {conditionRules.map((rule, i) => {
+                  const update = (patch: MissionRule) => {
+                    const next = [...conditionRules];
+                    next[i] = patch;
+                    setConditionRules(next);
+                  };
+                  const remove = () => setConditionRules(conditionRules.filter((_, j) => j !== i));
 
-                    {/* Papel */}
-                    <div>
-                      <Label className="text-[10px]">Papel</Label>
-                      <select
-                        value={rule.role ?? ""}
-                        onChange={(e) => {
-                          const next = [...conditionRules];
-                          const val  = e.target.value as "medico" | "paciente" | "";
-                          next[i] = { ...next[i], role: val || undefined };
-                          setConditionRules(next);
-                        }}
-                        className="mt-1 w-full h-8 rounded-md border border-input bg-background px-2 text-xs focus:outline-none focus:ring-2 focus:ring-ring"
-                      >
-                        <option value="">Qualquer</option>
-                        <option value="medico">Médico</option>
-                        <option value="paciente">Paciente</option>
-                      </select>
-                    </div>
+                  return (
+                    <div key={i} className="flex flex-col gap-2 p-3 rounded-xl border border-border/60 bg-muted/30">
+                      {/* Tipo da regra + Remover */}
+                      <div className="flex items-end gap-2">
+                        <div className="flex-1">
+                          <Label className="text-[10px]">Tipo de regra</Label>
+                          <select
+                            value={rule.type}
+                            onChange={(e) => update(defaultRule(e.target.value as MissionRuleType))}
+                            className={SEL_CLS}
+                          >
+                            {RULE_TYPE_OPTIONS.map(([v, label]) => (
+                              <option key={v} value={v}>{label}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <button
+                          type="button" onClick={remove}
+                          className="self-end pb-1 text-destructive hover:text-destructive/70 transition-colors"
+                          title="Remover regra"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
 
-                    {/* Multiplayer */}
-                    <div className="flex flex-col items-center gap-1">
-                      <Label className="text-[10px]">Multi</Label>
-                      <input
-                        type="checkbox"
-                        checked={rule.multiplayer ?? false}
-                        onChange={(e) => {
-                          const next = [...conditionRules];
-                          next[i] = {
-                            ...next[i],
-                            multiplayer: e.target.checked ? true : undefined,
-                          };
-                          setConditionRules(next);
-                        }}
-                        className="rounded mt-1"
-                      />
-                    </div>
+                      {/* Campos dinâmicos por tipo */}
+                      {rule.type === "station_completed" && (
+                        <div className="grid grid-cols-[1fr_1fr_auto_72px] gap-2 items-end">
+                          <div>
+                            <Label className="text-[10px]">Área</Label>
+                            <select value={rule.area ?? ""} className={SEL_CLS}
+                              onChange={(e) => update({ ...rule, area: e.target.value || undefined })}>
+                              <option value="">Qualquer</option>
+                              {MISSION_AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
+                            </select>
+                          </div>
+                          <div>
+                            <Label className="text-[10px]">Papel</Label>
+                            <select value={rule.role ?? ""} className={SEL_CLS}
+                              onChange={(e) => update({ ...rule, role: (e.target.value as "medico" | "paciente") || undefined })}>
+                              <option value="">Qualquer</option>
+                              <option value="medico">Médico</option>
+                              <option value="paciente">Paciente</option>
+                            </select>
+                          </div>
+                          <div className="flex flex-col items-center gap-1">
+                            <Label className="text-[10px]">Multi</Label>
+                            <input type="checkbox" checked={rule.multiplayer ?? false} className="rounded mt-1"
+                              onChange={(e) => update({ ...rule, multiplayer: e.target.checked || undefined })} />
+                          </div>
+                          <div>
+                            <Label className="text-[10px]">Qtd.</Label>
+                            <Input type="number" min={1} value={rule.count} className="mt-1 h-8 text-xs"
+                              onChange={(e) => update({ ...rule, count: Math.max(1, Number(e.target.value)) })} />
+                          </div>
+                        </div>
+                      )}
 
-                    {/* Quantidade */}
-                    <div>
-                      <Label className="text-[10px]">Qtd.</Label>
-                      <Input
-                        type="number"
-                        min={1}
-                        value={rule.count}
-                        onChange={(e) => {
-                          const next = [...conditionRules];
-                          next[i] = { ...next[i], count: Math.max(1, Number(e.target.value)) };
-                          setConditionRules(next);
-                        }}
-                        className="mt-1 h-8 text-xs"
-                      />
-                    </div>
+                      {rule.type === "session_count" && (
+                        <div className="grid grid-cols-2 gap-2 items-end">
+                          <div>
+                            <Label className="text-[10px]">Área</Label>
+                            <select value={rule.area ?? ""} className={SEL_CLS}
+                              onChange={(e) => update({ ...rule, area: e.target.value || undefined })}>
+                              <option value="">Qualquer</option>
+                              {MISSION_AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
+                            </select>
+                          </div>
+                          <div>
+                            <Label className="text-[10px]">Qtd. sessões</Label>
+                            <Input type="number" min={1} value={rule.count} className="mt-1 h-8 text-xs"
+                              onChange={(e) => update({ ...rule, count: Math.max(1, Number(e.target.value)) })} />
+                          </div>
+                        </div>
+                      )}
 
-                    {/* Remover */}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConditionRules(conditionRules.filter((_, j) => j !== i))
-                      }
-                      className="self-end pb-1 text-destructive hover:text-destructive/70 transition-colors"
-                      title="Remover regra"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
+                      {rule.type === "login_streak" && (
+                        <div className="w-1/2">
+                          <Label className="text-[10px]">Dias consecutivos</Label>
+                          <Input type="number" min={1} value={rule.days} className="mt-1 h-8 text-xs"
+                            onChange={(e) => update({ ...rule, days: Math.max(1, Number(e.target.value)) })} />
+                        </div>
+                      )}
+
+                      {rule.type === "average_score" && (
+                        <div className="grid grid-cols-3 gap-2 items-end">
+                          <div>
+                            <Label className="text-[10px]">Área</Label>
+                            <select value={rule.area ?? ""} className={SEL_CLS}
+                              onChange={(e) => update({ ...rule, area: e.target.value || undefined })}>
+                              <option value="">Qualquer</option>
+                              {MISSION_AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
+                            </select>
+                          </div>
+                          <div>
+                            <Label className="text-[10px]">Nota mín. (0–10)</Label>
+                            <Input type="number" min={0} max={10} step={0.5} value={rule.minimum} className="mt-1 h-8 text-xs"
+                              onChange={(e) => update({ ...rule, minimum: Math.min(10, Math.max(0, Number(e.target.value))) })} />
+                          </div>
+                          <div>
+                            <Label className="text-[10px]">Qtd. sessões</Label>
+                            <Input type="number" min={1} value={rule.count} className="mt-1 h-8 text-xs"
+                              onChange={(e) => update({ ...rule, count: Math.max(1, Number(e.target.value)) })} />
+                          </div>
+                        </div>
+                      )}
+
+                      {rule.type === "min_score" && (
+                        <div className="grid grid-cols-2 gap-2 items-end">
+                          <div>
+                            <Label className="text-[10px]">Nota mín. (0–10)</Label>
+                            <Input type="number" min={0} max={10} step={0.5} value={rule.minimum} className="mt-1 h-8 text-xs"
+                              onChange={(e) => update({ ...rule, minimum: Math.min(10, Math.max(0, Number(e.target.value))) })} />
+                          </div>
+                          <div>
+                            <Label className="text-[10px]">Qtd. sessões</Label>
+                            <Input type="number" min={1} value={rule.count} className="mt-1 h-8 text-xs"
+                              onChange={(e) => update({ ...rule, count: Math.max(1, Number(e.target.value)) })} />
+                          </div>
+                        </div>
+                      )}
+
+                      {rule.type === "multiplayer_count" && (
+                        <div className="w-1/2">
+                          <Label className="text-[10px]">Qtd. sessões multiplayer</Label>
+                          <Input type="number" min={1} value={rule.count} className="mt-1 h-8 text-xs"
+                            onChange={(e) => update({ ...rule, count: Math.max(1, Number(e.target.value)) })} />
+                        </div>
+                      )}
+
+                      {rule.type === "time_spent_minutes" && (
+                        <div className="grid grid-cols-2 gap-2 items-end">
+                          <div>
+                            <Label className="text-[10px]">Área</Label>
+                            <select value={rule.area ?? ""} className={SEL_CLS}
+                              onChange={(e) => update({ ...rule, area: e.target.value || undefined })}>
+                              <option value="">Qualquer</option>
+                              {MISSION_AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
+                            </select>
+                          </div>
+                          <div>
+                            <Label className="text-[10px]">Minutos totais</Label>
+                            <Input type="number" min={1} value={rule.minutes} className="mt-1 h-8 text-xs"
+                              onChange={(e) => update({ ...rule, minutes: Math.max(1, Number(e.target.value)) })} />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
