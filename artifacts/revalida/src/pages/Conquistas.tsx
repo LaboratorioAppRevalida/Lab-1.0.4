@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
-import { supabase } from "@/lib/supabase";
 import { getLevelInfo } from "@/lib/levelSystem";
 import {
   MISSIONS,
@@ -30,6 +29,13 @@ import {
   type Achievement,
 } from "@/lib/gamificationStorage";
 import { fetchActiveMissions } from "@/lib/missionService";
+import {
+  fetchUserMissionProgress,
+  claimMissionReward,
+  syncLegacyMissionProgress,
+  type ProgressMap,
+} from "@/lib/missionProgressService";
+import { grantXp } from "@/lib/gamificationService";
 
 const PERIOD_LABEL: Record<MissionPeriod, string> = {
   diario: "Diário",
@@ -53,7 +59,7 @@ export default function Conquistas() {
   const [activePeriod, setActivePeriod] = useState<MissionPeriod>("diario");
   const [celebrate, setCelebrate] = useState<{ xp: number; titulo: string } | null>(null);
 
-  // Missões: Supabase como fonte principal, MISSIONS[] como fallback
+  // ── Missões: Supabase como fonte principal, MISSIONS[] como fallback ─────────
   const [missions, setMissions] = useState<Mission[]>(MISSIONS);
   const [missionsLoading, setMissionsLoading] = useState(true);
 
@@ -61,14 +67,10 @@ export default function Conquistas() {
     let cancelled = false;
     fetchActiveMissions()
       .then((data) => {
-        if (!cancelled) {
-          setMissions(data.length > 0 ? data : MISSIONS);
-        }
+        if (!cancelled) setMissions(data.length > 0 ? data : MISSIONS);
       })
       .catch(() => {
-        if (!cancelled) {
-          setMissions(MISSIONS);
-        }
+        if (!cancelled) setMissions(MISSIONS);
       })
       .finally(() => {
         if (!cancelled) setMissionsLoading(false);
@@ -76,7 +78,35 @@ export default function Conquistas() {
     return () => { cancelled = true; };
   }, []);
 
-  // Fonte única de XP: profiles.xp_total (mesma fonte que a Home)
+  // ── Progresso persistido: carrega do Supabase, fallback silencioso ───────────
+  const [dbProgress, setDbProgress] = useState<ProgressMap | null>(null);
+
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) return;
+
+    let cancelled = false;
+
+    fetchUserMissionProgress(userId)
+      .then((map) => {
+        if (!cancelled) setDbProgress(map);
+      })
+      .catch(() => {
+        // Supabase indisponível — localStorage continua como fallback
+        if (!cancelled) setDbProgress(new Map());
+      });
+
+    return () => { cancelled = true; };
+  }, [user?.id]);
+
+  // ── Sync legacy → Supabase (fire-and-forget, apenas quando ambos disponíveis) ─
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId || missionsLoading) return;
+    syncLegacyMissionProgress(userId, missions).catch(() => {/* silencioso */});
+  }, [user?.id, missionsLoading, missions]);
+
+  // ── XP e nível ───────────────────────────────────────────────────────────────
   const xp = profile?.xp_total ?? 0;
   const level = getLevelInfo(xp);
   const streak = profile?.streak_atual ?? 0;
@@ -92,22 +122,35 @@ export default function Conquistas() {
     return map;
   }, [missions]);
 
+  // ── Claim com persistência dual (localStorage + Supabase) ───────────────────
   const handleClaim = async (m: Mission) => {
+    // 1. Claim legado (localStorage + bonusXp local)
     const claimed = claimMission(m);
-    if (claimed) {
-      if (user?.id) {
-        const newXp = (profile?.xp_total ?? 0) + m.xp;
-        await supabase
-          .from("profiles")
-          .update({ xp_total: newXp, updated_at: new Date().toISOString() })
-          .eq("id", user.id);
-        await reloadProfile();
-      }
-      setCelebrate({ xp: m.xp, titulo: m.titulo });
-      toast.success(`+${m.xp} XP conquistado`);
-      window.setTimeout(() => setCelebrate(null), 1800);
-      refresh();
+    if (!claimed) return;
+
+    // 2. Sincronizar XP com Supabase via grantXp centralizado
+    if (user?.id) {
+      const progress = missionProgress(m, history);
+      await grantXp(user.id, m.xp);
+      await reloadProfile();
+
+      // 3. Persistir claim no Supabase (fire-and-forget — não bloqueia UX)
+      claimMissionReward(user.id, m.id, progress.current, progress.goal).catch(
+        () => {/* fallback: localStorage já registrou */},
+      );
     }
+
+    setCelebrate({ xp: m.xp, titulo: m.titulo });
+    toast.success(`+${m.xp} XP conquistado`);
+    window.setTimeout(() => setCelebrate(null), 1800);
+    refresh();
+  };
+
+  // ── Claimed: DB tem precedência; localStorage como fallback ─────────────────
+  const isClaimedMerged = (missionId: string, period: MissionPeriod): boolean => {
+    const dbRow = dbProgress?.get(missionId);
+    if (dbRow !== undefined) return dbRow.claimed || isClaimed(missionId, period);
+    return isClaimed(missionId, period);
   };
 
   const achievementsUnlockedCount = ACHIEVEMENTS.filter((a) =>
@@ -130,7 +173,7 @@ export default function Conquistas() {
         </p>
       </motion.div>
 
-      {/* LEVEL CARD - GLASS HIGHLIGHT */}
+      {/* LEVEL CARD */}
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
@@ -208,7 +251,9 @@ export default function Conquistas() {
         <div className="flex gap-2 overflow-x-auto -mx-4 px-4 pb-1 scrollbar-none">
           {(Object.keys(PERIOD_LABEL) as MissionPeriod[]).map((p) => {
             const active = activePeriod === p;
-            const count = missionsByPeriod[p].filter((m) => !isClaimed(m.id, m.period)).length;
+            const count = missionsByPeriod[p].filter(
+              (m) => !isClaimedMerged(m.id, m.period),
+            ).length;
             return (
               <button
                 key={p}
@@ -262,7 +307,12 @@ export default function Conquistas() {
                   exit={{ opacity: 0, x: -20 }}
                   transition={{ duration: 0.25, delay: i * 0.04 }}
                 >
-                  <MissionCard mission={m} history={history} onClaim={() => handleClaim(m)} />
+                  <MissionCard
+                    mission={m}
+                    history={history}
+                    dbClaimed={dbProgress?.get(m.id)?.claimed}
+                    onClaim={() => handleClaim(m)}
+                  />
                 </motion.div>
               ))}
             </AnimatePresence>
@@ -299,7 +349,7 @@ export default function Conquistas() {
         </div>
       </section>
 
-      {/* CELEBRATION TOAST */}
+      {/* CELEBRATION OVERLAY */}
       <AnimatePresence>
         {celebrate && (
           <motion.div
@@ -324,6 +374,8 @@ export default function Conquistas() {
   );
 }
 
+// ── Sub-componentes ───────────────────────────────────────────────────────────
+
 function MiniStat({
   icon: Icon,
   label,
@@ -346,14 +398,19 @@ function MiniStat({
 function MissionCard({
   mission,
   history,
+  dbClaimed,
   onClaim,
 }: {
   mission: Mission;
   history: ReturnType<typeof useTraining>["history"];
+  dbClaimed: boolean | undefined;
   onClaim: () => void;
 }) {
   const progress = missionProgress(mission, history);
-  const claimed = isClaimed(mission.id, mission.period);
+  // DB claimed tem precedência; localStorage como fallback
+  const claimed = dbClaimed !== undefined
+    ? (dbClaimed || isClaimed(mission.id, mission.period))
+    : isClaimed(mission.id, mission.period);
   const canClaim = progress.done && !claimed;
 
   return (
@@ -450,7 +507,9 @@ function AchievementBadge({ a, unlocked }: { a: Achievement; unlocked: boolean }
       <div
         className={cn(
           "w-14 h-14 rounded-2xl flex items-center justify-center bg-gradient-to-br ring-2",
-          unlocked ? `${meta.glow} ${meta.bg} ${meta.ring} text-white` : "from-muted to-muted ring-border text-muted-foreground",
+          unlocked
+            ? `${meta.glow} ${meta.bg} ${meta.ring} text-white`
+            : "from-muted to-muted ring-border text-muted-foreground",
         )}
       >
         {unlocked ? <Award className="w-7 h-7" /> : <Lock className="w-6 h-6" />}
