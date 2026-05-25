@@ -29,6 +29,7 @@ import {
 import { fetchProfile } from "@/lib/profileService";
 import { trackEvent } from "@/lib/analyticsService";
 import { useSessionHeartbeat } from "@/hooks/useSessionHeartbeat";
+import { evaluateAutomaticTitles } from "@/lib/titleService";
 
 export type { IncomingInvite };
 
@@ -1315,8 +1316,12 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     setHistory((prev) => [entry, ...prev].slice(0, 200));
 
     if (userId) {
+      const historyForTitles = [entry, ...history].slice(0, 200);
       saveSession(entry, userId)
-        .then(() => { reloadProfile(); })
+        .then(() => {
+          reloadProfile();
+          evaluateAutomaticTitles(userId, historyForTitles).catch(() => {/* silencioso */});
+        })
         .catch((e) => {
           console.warn("[TrainingContext] Error saving session to Supabase:", e);
         });

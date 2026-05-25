@@ -6,6 +6,8 @@ import { motion } from "framer-motion";
 import { fetchProfile, type Profile } from "@/lib/profileService";
 import { supabase } from "@/lib/supabase";
 import { getLevelInfo } from "@/lib/levelSystem";
+import { getEquippedTitle, type DbTitle } from "@/lib/titleService";
+import { TitleBadge } from "@/components/gamification/TitleBadge";
 
 // ── Dados extras (sessões + posição no ranking) ──────────────────────────────
 
@@ -94,15 +96,20 @@ export default function PerfilPublico() {
   const [extra, setExtra] = useState<ExtraData | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [equippedTitle, setEquippedTitle] = useState<DbTitle | null>(null);
 
   useEffect(() => {
     if (!userId) { setNotFound(true); setLoading(false); return; }
     setLoading(true);
     setNotFound(false);
 
-    Promise.all([fetchProfile(userId), fetchExtra(userId)]).then(([prof, ext]) => {
+    Promise.all([
+      fetchProfile(userId),
+      fetchExtra(userId),
+      getEquippedTitle(userId).catch(() => null),
+    ]).then(([prof, ext, title]) => {
       if (!prof) { setNotFound(true); }
-      else { setProfile(prof); setExtra(ext); }
+      else { setProfile(prof); setExtra(ext); setEquippedTitle(title); }
       setLoading(false);
     });
   }, [userId]);
@@ -178,6 +185,12 @@ export default function PerfilPublico() {
 
           <div className="flex-1 min-w-0">
             <h1 className="text-2xl font-extrabold tracking-tight truncate">{displayName}</h1>
+
+            {equippedTitle && (
+              <div className="mt-1">
+                <TitleBadge title={equippedTitle} size="sm" />
+              </div>
+            )}
 
             {(profile.city_uf || profile.country) && (
               <div className="flex items-center gap-1 text-sm text-muted-foreground mt-0.5">

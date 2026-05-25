@@ -17,6 +17,8 @@ import {
   type StreakRankRow,
   type WeeklyRankRow,
 } from "@/lib/rankingService";
+import { fetchEquippedTitlesByUserIds, type DbTitle } from "@/lib/titleService";
+import { TitleBadge } from "@/components/gamification/TitleBadge";
 
 type RankingTab = "geral" | "areas" | "xp" | "constancia" | "semana";
 
@@ -45,6 +47,7 @@ export default function Rankings() {
   const [areaFilter, setAreaFilter] = useState<string>(AREAS[0]);
   const [rows, setRows] = useState<RankRow[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [equippedTitles, setEquippedTitles] = useState<Map<string, DbTitle>>(new Map());
 
   const meId = user?.id ?? null;
   const meName =
@@ -145,6 +148,14 @@ export default function Rankings() {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, areaFilter, meId]);
+
+  useEffect(() => {
+    if (rows.length === 0) return;
+    const ids = rows.map((r) => r.id);
+    fetchEquippedTitlesByUserIds(ids)
+      .then(setEquippedTitles)
+      .catch(() => setEquippedTitles(new Map()));
+  }, [rows]);
 
   const myPosition = rows.findIndex((r) => r.isMe) + 1;
   const top3 = rows.slice(0, 3);
@@ -277,7 +288,14 @@ export default function Rankings() {
           {rest.length > 0 && (
             <Card className="rounded-2xl border-border/60 overflow-hidden divide-y divide-border/60">
               {rest.map((r, i) => (
-                <RankRowItem key={r.id} row={r} position={i + 4} unit={unit} tab={tab} />
+                <RankRowItem
+                  key={r.id}
+                  row={r}
+                  position={i + 4}
+                  unit={unit}
+                  tab={tab}
+                  equippedTitle={equippedTitles.get(r.id) ?? null}
+                />
               ))}
             </Card>
           )}
@@ -374,11 +392,13 @@ function RankRowItem({
   position,
   unit,
   tab,
+  equippedTitle,
 }: {
   row: RankRow;
   position: number;
   unit: string;
   tab: RankingTab;
+  equippedTitle: DbTitle | null;
 }) {
   const initials = row.nome
     .split(" ")
@@ -424,7 +444,12 @@ function RankRowItem({
             </span>
           )}
         </div>
-        <div className="text-[11px] text-muted-foreground truncate">{row.detail}</div>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="text-[11px] text-muted-foreground truncate">{row.detail}</div>
+          {equippedTitle && (
+            <TitleBadge title={equippedTitle} size="xs" />
+          )}
+        </div>
       </div>
       <div className="text-right shrink-0">
         <div className="text-base font-extrabold tabular-nums">{scoreDisplay}</div>

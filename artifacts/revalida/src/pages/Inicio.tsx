@@ -18,10 +18,13 @@ import { Card } from "@/components/ui/card";
 import { toast } from "sonner";
 import { useLocation } from "wouter";
 import { getLevelInfo } from "@/lib/levelSystem";
+import { useEquippedTitle } from "@/hooks/useEquippedTitle";
+import { TitleBadge } from "@/components/gamification/TitleBadge";
 
 export default function Inicio() {
   const { user, profile, isAdmin } = useAuth();
   const [, setLocation] = useLocation();
+  const { equippedTitle } = useEquippedTitle(user?.id);
 
   const firstName =
     profile?.display_name ||
@@ -134,7 +137,12 @@ export default function Inicio() {
         <h1 className="text-3xl font-bold tracking-tight">
           Bem-vindo de volta, {firstName}
         </h1>
-        <p className="text-muted-foreground mt-1 font-medium">Pronto para evoluir hoje?</p>
+        <div className="flex items-center gap-2 mt-1">
+          <p className="text-muted-foreground font-medium">Pronto para evoluir hoje?</p>
+          {equippedTitle && (
+            <TitleBadge title={equippedTitle} size="sm" />
+          )}
+        </div>
       </motion.div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
