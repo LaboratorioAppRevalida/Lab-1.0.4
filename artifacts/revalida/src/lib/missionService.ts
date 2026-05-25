@@ -2,18 +2,15 @@
  * missionService.ts
  *
  * CRUD para a tabela `missions` (Supabase).
- * Fonte principal de missões para o frontend (Conquistas.tsx).
- *
- * fetchActiveMissions() retorna apenas missões visíveis e ativas,
- * convertidas para o tipo Mission usado pelo sistema de gamificação.
- * Em caso de falha, o chamador deve usar MISSIONS[] como fallback.
+ * FASE 2: inclui suporte ao campo conditions (JSONB).
  */
 
 import { supabase } from "./supabase";
 import type { Mission, MissionPeriod } from "./gamificationStorage";
+import type { MissionConditions } from "@/types/missions";
 
-export type MissionType    = "diaria" | "semanal" | "especial" | "evento" | "secreta";
-export type MissionRarity  = "common" | "rare" | "epic" | "legendary" | "exclusive" | "event";
+export type MissionType   = "diaria" | "semanal" | "especial" | "evento" | "secreta";
+export type MissionRarity = "common" | "rare" | "epic" | "legendary" | "exclusive" | "event";
 
 export type DbMission = {
   id:            string;
@@ -29,6 +26,7 @@ export type DbMission = {
   icon:          string | null;
   trigger_type:  string;
   trigger_value: number;
+  conditions:    MissionConditions | null;
   created_at:    string;
   updated_at:    string;
 };
@@ -63,6 +61,8 @@ export const TRIGGER_TYPES = [
   "manual",
 ] as const;
 
+// ── Adapters legado → Mission ─────────────────────────────────────────────────
+
 function mapTypeToPeriod(type: MissionType): MissionPeriod {
   switch (type) {
     case "diaria":   return "diario";
@@ -78,19 +78,14 @@ function mapTriggerToMetric(
   missionType: MissionType,
 ): Mission["metric"] {
   switch (triggerType) {
-    case "login":
-      return "loginDiario";
-    case "streak":
-      return "streak7";
-    case "media_nota":
-      return "media8";
-    case "completar_estacao_paciente":
-      return "papelPaciente";
-    case "completar_checklist":
-      return "areasUnicasSemana";
+    case "login":                      return "loginDiario";
+    case "streak":                     return "streak7";
+    case "media_nota":                 return "media8";
+    case "completar_estacao_paciente": return "papelPaciente";
+    case "completar_checklist":        return "areasUnicasSemana";
     case "completar_estacao":
-      if (missionType === "diaria") return "estacoesHoje";
-      if (missionType === "semanal") return "estacoesSemana";
+      if (missionType === "diaria")   return "estacoesHoje";
+      if (missionType === "semanal")  return "estacoesSemana";
       return "marathonMes";
     default:
       return "estacoesHoje";
@@ -99,34 +94,53 @@ function mapTriggerToMetric(
 
 export function dbMissionToMission(db: DbMission): Mission {
   return {
-    id:      db.slug || db.id,
-    titulo:  db.name,
+    id:       db.slug || db.id,
+    titulo:   db.name,
     descricao: db.description,
-    xp:      db.xp_reward,
-    period:  mapTypeToPeriod(db.type),
-    goal:    db.trigger_value,
-    metric:  mapTriggerToMetric(db.trigger_type, db.type),
+    xp:       db.xp_reward,
+    period:   mapTypeToPeriod(db.type),
+    goal:     db.trigger_value,
+    metric:   mapTriggerToMetric(db.trigger_type, db.type),
   };
 }
 
+// ── Queries ───────────────────────────────────────────────────────────────────
+
 /**
- * Busca missões ativas e visíveis do Supabase.
- * Retorna apenas is_active=true e hidden=false,
- * ordenadas por type, xp_reward, created_at.
+ * Missões ativas e visíveis — converte para tipo Mission legado.
+ * Usado como fallback / compatibilidade no Conquistas.tsx.
  */
 export async function fetchActiveMissions(): Promise<Mission[]> {
   const { data, error } = await supabase
     .from("missions")
     .select("*")
     .eq("is_active", true)
-    .eq("hidden", false)
-    .order("type",       { ascending: true })
-    .order("xp_reward",  { ascending: true })
-    .order("created_at", { ascending: true });
+    .eq("hidden",    false)
+    .order("type",        { ascending: true })
+    .order("xp_reward",   { ascending: true })
+    .order("created_at",  { ascending: true });
   if (error) throw error;
   return (data ?? []).map(dbMissionToMission);
 }
 
+/**
+ * Missões ativas e visíveis como DbMission[] — inclui o campo conditions.
+ * Usado pelo Conquistas.tsx para renderizar missões compostas.
+ */
+export async function fetchActiveDbMissions(): Promise<DbMission[]> {
+  const { data, error } = await supabase
+    .from("missions")
+    .select("*")
+    .eq("is_active", true)
+    .eq("hidden",    false)
+    .order("type",        { ascending: true })
+    .order("xp_reward",   { ascending: true })
+    .order("created_at",  { ascending: true });
+  if (error) throw error;
+  return data ?? [];
+}
+
+/** Todas as missões (admin panel). */
 export async function fetchMissions(): Promise<DbMission[]> {
   const { data, error } = await supabase
     .from("missions")

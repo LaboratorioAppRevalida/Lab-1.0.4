@@ -12,6 +12,7 @@ import {
   Star,
   Zap,
   Trophy,
+  CheckCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -28,14 +29,20 @@ import {
   type MissionPeriod,
   type Achievement,
 } from "@/lib/gamificationStorage";
-import { fetchActiveMissions } from "@/lib/missionService";
+import {
+  fetchActiveDbMissions,
+  dbMissionToMission,
+  type DbMission,
+} from "@/lib/missionService";
 import {
   fetchUserMissionProgress,
   claimMissionReward,
   syncLegacyMissionProgress,
+  upsertMissionProgress,
   type ProgressMap,
 } from "@/lib/missionProgressService";
 import { grantXp } from "@/lib/gamificationService";
+import { evaluateMissionProgress, parseConditions } from "@/lib/missionRulesEngine";
 
 const PERIOD_LABEL: Record<MissionPeriod, string> = {
   diario: "Diário",
@@ -60,17 +67,28 @@ export default function Conquistas() {
   const [celebrate, setCelebrate] = useState<{ xp: number; titulo: string } | null>(null);
 
   // ── Missões: Supabase como fonte principal, MISSIONS[] como fallback ─────────
-  const [missions, setMissions] = useState<Mission[]>(MISSIONS);
+  const [missions, setMissions]       = useState<Mission[]>(MISSIONS);
+  const [dbMissionsMap, setDbMissionsMap] = useState<Map<string, DbMission>>(new Map());
   const [missionsLoading, setMissionsLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
-    fetchActiveMissions()
-      .then((data) => {
-        if (!cancelled) setMissions(data.length > 0 ? data : MISSIONS);
+    fetchActiveDbMissions()
+      .then((dbList) => {
+        if (cancelled) return;
+        if (dbList.length > 0) {
+          setMissions(dbList.map(dbMissionToMission));
+          setDbMissionsMap(new Map(dbList.map((m) => [m.slug || m.id, m])));
+        } else {
+          setMissions(MISSIONS);
+          setDbMissionsMap(new Map());
+        }
       })
       .catch(() => {
-        if (!cancelled) setMissions(MISSIONS);
+        if (!cancelled) {
+          setMissions(MISSIONS);
+          setDbMissionsMap(new Map());
+        }
       })
       .finally(() => {
         if (!cancelled) setMissionsLoading(false);
@@ -78,79 +96,84 @@ export default function Conquistas() {
     return () => { cancelled = true; };
   }, []);
 
-  // ── Progresso persistido: carrega do Supabase, fallback silencioso ───────────
+  // ── Progresso persistido: Supabase com fallback silencioso ───────────────────
   const [dbProgress, setDbProgress] = useState<ProgressMap | null>(null);
 
   useEffect(() => {
     const userId = user?.id;
     if (!userId) return;
-
     let cancelled = false;
-
     fetchUserMissionProgress(userId)
-      .then((map) => {
-        if (!cancelled) setDbProgress(map);
-      })
-      .catch(() => {
-        // Supabase indisponível — localStorage continua como fallback
-        if (!cancelled) setDbProgress(new Map());
-      });
-
+      .then((map) => { if (!cancelled) setDbProgress(map); })
+      .catch(()  => { if (!cancelled) setDbProgress(new Map()); });
     return () => { cancelled = true; };
   }, [user?.id]);
 
-  // ── Sync legacy → Supabase (fire-and-forget, apenas quando ambos disponíveis) ─
+  // ── Sync legado → Supabase (fire-and-forget) ─────────────────────────────────
   useEffect(() => {
     const userId = user?.id;
     if (!userId || missionsLoading) return;
-    syncLegacyMissionProgress(userId, missions).catch(() => {/* silencioso */});
+    syncLegacyMissionProgress(userId, missions).catch(() => {/*silencioso*/});
   }, [user?.id, missionsLoading, missions]);
 
+  // ── Avalia e persiste missões com conditions quando history muda ─────────────
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId || history.length === 0 || dbMissionsMap.size === 0) return;
+
+    for (const [key, dbMission] of dbMissionsMap) {
+      const conditions = parseConditions(dbMission.conditions);
+      if (!conditions) continue;
+      const cp = evaluateMissionProgress(conditions, history);
+      upsertMissionProgress(userId, key, cp.totalProgress, cp.totalTarget, cp.allDone)
+        .catch(() => {/*silencioso*/});
+    }
+  }, [user?.id, history.length, dbMissionsMap]);
+
   // ── XP e nível ───────────────────────────────────────────────────────────────
-  const xp = profile?.xp_total ?? 0;
-  const level = getLevelInfo(xp);
+  const xp     = profile?.xp_total ?? 0;
+  const level  = getLevelInfo(xp);
   const streak = profile?.streak_atual ?? 0;
 
   const missionsByPeriod = useMemo(() => {
     const map: Record<MissionPeriod, Mission[]> = {
-      diario: [],
-      semanal: [],
-      mensal: [],
-      especial: [],
+      diario: [], semanal: [], mensal: [], especial: [],
     };
     for (const m of missions) map[m.period].push(m);
     return map;
   }, [missions]);
-
-  // ── Claim com persistência dual (localStorage + Supabase) ───────────────────
-  const handleClaim = async (m: Mission) => {
-    // 1. Claim legado (localStorage + bonusXp local)
-    const claimed = claimMission(m);
-    if (!claimed) return;
-
-    // 2. Sincronizar XP com Supabase via grantXp centralizado
-    if (user?.id) {
-      const progress = missionProgress(m, history);
-      await grantXp(user.id, m.xp);
-      await reloadProfile();
-
-      // 3. Persistir claim no Supabase (fire-and-forget — não bloqueia UX)
-      claimMissionReward(user.id, m.id, progress.current, progress.goal).catch(
-        () => {/* fallback: localStorage já registrou */},
-      );
-    }
-
-    setCelebrate({ xp: m.xp, titulo: m.titulo });
-    toast.success(`+${m.xp} XP conquistado`);
-    window.setTimeout(() => setCelebrate(null), 1800);
-    refresh();
-  };
 
   // ── Claimed: DB tem precedência; localStorage como fallback ─────────────────
   const isClaimedMerged = (missionId: string, period: MissionPeriod): boolean => {
     const dbRow = dbProgress?.get(missionId);
     if (dbRow !== undefined) return dbRow.claimed || isClaimed(missionId, period);
     return isClaimed(missionId, period);
+  };
+
+  // ── Claim com persistência dual ───────────────────────────────────────────────
+  const handleClaim = async (m: Mission) => {
+    const claimed = claimMission(m);
+    if (!claimed) return;
+
+    if (user?.id) {
+      const dbMission  = dbMissionsMap.get(m.id);
+      const conditions = dbMission ? parseConditions(dbMission.conditions) : null;
+      const cp = conditions
+        ? evaluateMissionProgress(conditions, history)
+        : missionProgress(m, history);
+      const progress = "totalProgress" in cp ? cp.totalProgress : cp.current;
+      const target   = "totalTarget"   in cp ? cp.totalTarget   : cp.goal;
+
+      await grantXp(user.id, m.xp);
+      await reloadProfile();
+
+      claimMissionReward(user.id, m.id, progress, target).catch(() => {/*silencioso*/});
+    }
+
+    setCelebrate({ xp: m.xp, titulo: m.titulo });
+    toast.success(`+${m.xp} XP conquistado`);
+    window.setTimeout(() => setCelebrate(null), 1800);
+    refresh();
   };
 
   const achievementsUnlockedCount = ACHIEVEMENTS.filter((a) =>
@@ -184,13 +207,9 @@ export default function Conquistas() {
           <div className="absolute bottom-0 left-0 w-40 h-40 bg-violet-400/20 rounded-full blur-3xl pointer-events-none" />
           <div className="relative flex items-start justify-between gap-4">
             <div className="flex-1">
-              <div className="text-[10px] uppercase tracking-wider font-bold opacity-80">
-                Nível atual
-              </div>
+              <div className="text-[10px] uppercase tracking-wider font-bold opacity-80">Nível atual</div>
               <div className="flex items-baseline gap-1.5 mt-1">
-                <div className="text-5xl font-extrabold tabular-nums leading-none text-gradient-primary">
-                  {level.level}
-                </div>
+                <div className="text-5xl font-extrabold tabular-nums leading-none text-gradient-primary">{level.level}</div>
                 <div className="text-sm font-bold opacity-80">{level.name}</div>
               </div>
               <div className="mt-1 text-xs font-semibold opacity-80">
@@ -202,7 +221,6 @@ export default function Conquistas() {
             </div>
           </div>
 
-          {/* XP BAR */}
           <div className="relative mt-5 space-y-2">
             <div className="h-3 w-full rounded-full bg-white/30 dark:bg-white/10 overflow-hidden backdrop-blur-sm">
               <motion.div
@@ -227,9 +245,9 @@ export default function Conquistas() {
           </div>
 
           <div className="relative grid grid-cols-3 gap-3 mt-5">
-            <MiniStat icon={Zap} label="XP total" value={xp.toLocaleString("pt-BR")} />
+            <MiniStat icon={Zap}   label="XP total"  value={xp.toLocaleString("pt-BR")} />
             <MiniStat icon={Flame} label="Sequência" value={`${streak}d`} />
-            <MiniStat icon={Star} label="Estações" value={String(history.length)} />
+            <MiniStat icon={Star}  label="Estações"  value={String(history.length)} />
           </div>
         </Card>
       </motion.div>
@@ -248,12 +266,11 @@ export default function Conquistas() {
           )}
         </div>
 
+        {/* Period tabs */}
         <div className="flex gap-2 overflow-x-auto -mx-4 px-4 pb-1 scrollbar-none">
           {(Object.keys(PERIOD_LABEL) as MissionPeriod[]).map((p) => {
             const active = activePeriod === p;
-            const count = missionsByPeriod[p].filter(
-              (m) => !isClaimedMerged(m.id, m.period),
-            ).length;
+            const count  = missionsByPeriod[p].filter((m) => !isClaimedMerged(m.id, m.period)).length;
             return (
               <button
                 key={p}
@@ -267,12 +284,10 @@ export default function Conquistas() {
               >
                 {PERIOD_LABEL[p]}
                 {count > 0 && (
-                  <span
-                    className={cn(
-                      "px-1.5 py-0 rounded-full text-[9px] font-extrabold",
-                      active ? "bg-white/20 text-white" : "bg-primary/15 text-primary",
-                    )}
-                  >
+                  <span className={cn(
+                    "px-1.5 py-0 rounded-full text-[9px] font-extrabold",
+                    active ? "bg-white/20 text-white" : "bg-primary/15 text-primary",
+                  )}>
                     {count}
                   </span>
                 )}
@@ -281,6 +296,7 @@ export default function Conquistas() {
           })}
         </div>
 
+        {/* Mission cards */}
         <div className="flex flex-col gap-2.5">
           {missionsLoading ? (
             <div className="flex flex-col gap-2.5">
@@ -311,6 +327,7 @@ export default function Conquistas() {
                     mission={m}
                     history={history}
                     dbClaimed={dbProgress?.get(m.id)?.claimed}
+                    dbMission={dbMissionsMap.get(m.id)}
                     onClaim={() => handleClaim(m)}
                   />
                 </motion.div>
@@ -331,7 +348,6 @@ export default function Conquistas() {
             {achievementsUnlockedCount} / {ACHIEVEMENTS.length}
           </span>
         </div>
-
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
           {ACHIEVEMENTS.map((a, i) => {
             const unlocked = isAchievementUnlocked(a, history);
@@ -349,7 +365,7 @@ export default function Conquistas() {
         </div>
       </section>
 
-      {/* CELEBRATION OVERLAY */}
+      {/* CELEBRATION */}
       <AnimatePresence>
         {celebrate && (
           <motion.div
@@ -361,9 +377,7 @@ export default function Conquistas() {
             <div className="rounded-3xl px-6 py-4 bg-gradient-to-br from-blue-500 via-cyan-500 to-violet-500 text-white shadow-2xl glow-primary flex items-center gap-3 backdrop-blur-md">
               <Sparkles className="w-6 h-6" />
               <div>
-                <div className="text-xs font-bold uppercase tracking-wider opacity-90">
-                  +{celebrate.xp} XP conquistado
-                </div>
+                <div className="text-xs font-bold uppercase tracking-wider opacity-90">+{celebrate.xp} XP conquistado</div>
                 <div className="text-sm font-bold">{celebrate.titulo}</div>
               </div>
             </div>
@@ -376,15 +390,7 @@ export default function Conquistas() {
 
 // ── Sub-componentes ───────────────────────────────────────────────────────────
 
-function MiniStat({
-  icon: Icon,
-  label,
-  value,
-}: {
-  icon: typeof Zap;
-  label: string;
-  value: string;
-}) {
+function MiniStat({ icon: Icon, label, value }: { icon: typeof Zap; label: string; value: string }) {
   return (
     <div className="rounded-2xl bg-white/40 dark:bg-white/10 border border-white/30 dark:border-white/10 backdrop-blur-md px-3 py-2.5">
       <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider font-bold opacity-80">
@@ -399,19 +405,30 @@ function MissionCard({
   mission,
   history,
   dbClaimed,
+  dbMission,
   onClaim,
 }: {
   mission: Mission;
   history: ReturnType<typeof useTraining>["history"];
   dbClaimed: boolean | undefined;
+  dbMission: DbMission | undefined;
   onClaim: () => void;
 }) {
-  const progress = missionProgress(mission, history);
-  // DB claimed tem precedência; localStorage como fallback
+  // Determinar se tem conditions dinâmicas
+  const conditions = dbMission ? parseConditions(dbMission.conditions) : null;
+
+  // Progresso: conditions-based ou legado
+  const condProgress = conditions ? evaluateMissionProgress(conditions, history) : null;
+  const legProgress  = condProgress ? null : missionProgress(mission, history);
+
+  const isDone = condProgress ? condProgress.allDone : (legProgress?.done ?? false);
+  const pct    = condProgress ? condProgress.pct     : (legProgress?.pct ?? 0);
+
+  // Claimed: DB tem precedência; localStorage como fallback
   const claimed = dbClaimed !== undefined
     ? (dbClaimed || isClaimed(mission.id, mission.period))
     : isClaimed(mission.id, mission.period);
-  const canClaim = progress.done && !claimed;
+  const canClaim = isDone && !claimed;
 
   return (
     <Card
@@ -446,42 +463,91 @@ function MissionCard({
         </div>
       </div>
 
-      <div className="space-y-1.5">
-        <div className="h-2 w-full rounded-full bg-white/30 dark:bg-white/10 overflow-hidden">
-          <motion.div
-            initial={{ width: 0 }}
-            animate={{ width: `${progress.pct}%` }}
-            transition={{ duration: 0.6, ease: "easeOut" }}
-            className={cn(
-              "h-full rounded-full",
-              claimed
-                ? "bg-emerald-500"
-                : progress.done
-                  ? "bg-gradient-to-r from-emerald-400 to-emerald-600"
-                  : "gradient-primary",
-            )}
-          />
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-bold tabular-nums opacity-80">
-            {progress.current} / {progress.goal}
-          </span>
-          {canClaim ? (
-            <button
-              onClick={onClaim}
-              className="px-3 py-1 rounded-full text-[11px] font-extrabold bg-emerald-500 text-white hover:bg-emerald-600 transition-colors shadow-sm"
-            >
-              Resgatar
-            </button>
-          ) : claimed ? (
-            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
-              <CheckCircle2 className="w-3 h-3" /> Concluída
+      {/* Progresso: compostas (por regra) ou simples */}
+      {condProgress ? (
+        <div className="flex flex-col gap-1.5">
+          {condProgress.rules.map((rp, i) => (
+            <div key={i} className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold opacity-90 flex items-center gap-1">
+                  {rp.done && <CheckCheck className="w-3 h-3 text-emerald-500" />}
+                  {rp.label}
+                </span>
+                <span className="text-[11px] font-bold tabular-nums opacity-80">
+                  {rp.current}/{rp.target}
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-white/30 dark:bg-white/10 overflow-hidden">
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${rp.target > 0 ? Math.round((rp.current / rp.target) * 100) : 0}%` }}
+                  transition={{ duration: 0.6, ease: "easeOut", delay: i * 0.05 }}
+                  className={cn(
+                    "h-full rounded-full",
+                    rp.done ? "bg-emerald-500" : "gradient-primary",
+                  )}
+                />
+              </div>
+            </div>
+          ))}
+          <div className="flex items-center justify-between gap-2 mt-1">
+            <span className="text-[10px] text-muted-foreground/70 font-medium">
+              {condProgress.totalProgress}/{condProgress.totalTarget} total
             </span>
-          ) : (
-            <span className="text-[11px] font-bold opacity-60">{progress.pct}%</span>
-          )}
+            {canClaim ? (
+              <button
+                onClick={onClaim}
+                className="px-3 py-1 rounded-full text-[11px] font-extrabold bg-emerald-500 text-white hover:bg-emerald-600 transition-colors shadow-sm"
+              >
+                Resgatar
+              </button>
+            ) : claimed ? (
+              <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
+                <CheckCircle2 className="w-3 h-3" /> Concluída
+              </span>
+            ) : (
+              <span className="text-[11px] font-bold opacity-60">{pct}%</span>
+            )}
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="space-y-1.5">
+          <div className="h-2 w-full rounded-full bg-white/30 dark:bg-white/10 overflow-hidden">
+            <motion.div
+              initial={{ width: 0 }}
+              animate={{ width: `${pct}%` }}
+              transition={{ duration: 0.6, ease: "easeOut" }}
+              className={cn(
+                "h-full rounded-full",
+                claimed
+                  ? "bg-emerald-500"
+                  : isDone
+                    ? "bg-gradient-to-r from-emerald-400 to-emerald-600"
+                    : "gradient-primary",
+              )}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold tabular-nums opacity-80">
+              {legProgress?.current ?? 0} / {legProgress?.goal ?? mission.goal}
+            </span>
+            {canClaim ? (
+              <button
+                onClick={onClaim}
+                className="px-3 py-1 rounded-full text-[11px] font-extrabold bg-emerald-500 text-white hover:bg-emerald-600 transition-colors shadow-sm"
+              >
+                Resgatar
+              </button>
+            ) : claimed ? (
+              <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
+                <CheckCircle2 className="w-3 h-3" /> Concluída
+              </span>
+            ) : (
+              <span className="text-[11px] font-bold opacity-60">{pct}%</span>
+            )}
+          </div>
+        </div>
+      )}
     </Card>
   );
 }
@@ -499,9 +565,7 @@ function AchievementBadge({ a, unlocked }: { a: Achievement; unlocked: boolean }
     <Card
       className={cn(
         "rounded-2xl p-4 border-border/60 flex flex-col items-center text-center gap-2 transition-all",
-        unlocked
-          ? "bg-card/80 backdrop-blur-md hover:-translate-y-0.5"
-          : "bg-muted/40 grayscale opacity-70",
+        unlocked ? "bg-card/80 backdrop-blur-md hover:-translate-y-0.5" : "bg-muted/40 grayscale opacity-70",
       )}
     >
       <div
@@ -515,12 +579,7 @@ function AchievementBadge({ a, unlocked }: { a: Achievement; unlocked: boolean }
         {unlocked ? <Award className="w-7 h-7" /> : <Lock className="w-6 h-6" />}
       </div>
       <div className="space-y-0.5">
-        <div
-          className={cn(
-            "text-[9px] uppercase tracking-wider font-extrabold",
-            unlocked ? meta.text : "text-muted-foreground",
-          )}
-        >
+        <div className={cn("text-[9px] uppercase tracking-wider font-extrabold", unlocked ? meta.text : "text-muted-foreground")}>
           {meta.label}
         </div>
         <h3 className="text-xs font-bold leading-tight">{a.titulo}</h3>

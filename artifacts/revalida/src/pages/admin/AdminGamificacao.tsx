@@ -51,6 +51,8 @@ import {
   toggleEventActive,
   type DbEvent, type EventInput, type EventType,
 } from "@/lib/eventService";
+import type { MissionConditions, MissionRule } from "@/types/missions";
+import { MISSION_AREAS } from "@/types/missions";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -165,6 +167,7 @@ const BLANK_MISSION: MissionInput = {
   xp_reward: 50, type: "diaria", category: "geral",
   rarity: "common", is_active: true, hidden: false,
   icon: null, trigger_type: "completar_estacao", trigger_value: 1,
+  conditions: null,
 };
 
 function MissoesTab() {
@@ -175,6 +178,7 @@ function MissoesTab() {
   const [form, setForm]           = useState<MissionInput>(BLANK_MISSION);
   const [saving, setSaving]       = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [conditionRules, setConditionRules] = useState<MissionRule[]>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -185,18 +189,32 @@ function MissoesTab() {
 
   useEffect(() => { load(); }, [load]);
 
-  const openCreate = () => { setEditing(null); setForm(BLANK_MISSION); setDialogOpen(true); };
-  const openEdit   = (m: DbMission) => { setEditing(m); setForm({ ...m }); setDialogOpen(true); };
+  const openCreate = () => {
+    setEditing(null);
+    setForm(BLANK_MISSION);
+    setConditionRules([]);
+    setDialogOpen(true);
+  };
+  const openEdit = (m: DbMission) => {
+    setEditing(m);
+    setForm({ ...m });
+    setConditionRules((m.conditions as MissionConditions | null)?.rules ?? []);
+    setDialogOpen(true);
+  };
 
   const handleSave = async () => {
     if (!form.slug || !form.name) { toast.error("Slug e nome são obrigatórios"); return; }
     setSaving(true);
+    const missionData: MissionInput = {
+      ...form,
+      conditions: conditionRules.length > 0 ? { rules: conditionRules } : null,
+    };
     try {
       if (editing) {
-        await updateMission(editing.id, form);
+        await updateMission(editing.id, missionData);
         toast.success("Missão atualizada");
       } else {
-        await createMission(form);
+        await createMission(missionData);
         toast.success("Missão criada");
       }
       setDialogOpen(false);
@@ -259,6 +277,11 @@ function MissoesTab() {
                 <div className="mt-1.5 flex flex-wrap gap-2 text-[10px] text-muted-foreground">
                   <span>trigger: <b>{m.trigger_type}</b> × {m.trigger_value}</span>
                   <span>slug: <b>{m.slug}</b></span>
+                  {m.conditions && (m.conditions as MissionConditions).rules?.length > 0 && (
+                    <span className="text-violet-600 dark:text-violet-400 font-bold">
+                      ⚙ {(m.conditions as MissionConditions).rules.length} regra{(m.conditions as MissionConditions).rules.length > 1 ? "s" : ""} dinâmica{(m.conditions as MissionConditions).rules.length > 1 ? "s" : ""}
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
@@ -368,6 +391,130 @@ function MissoesTab() {
               </label>
             </div>
           </div>
+
+          {/* ── Condições dinâmicas ── */}
+          <div className="mt-4 flex flex-col gap-2">
+            <div className="flex items-center justify-between">
+              <Label className="text-xs font-bold uppercase tracking-wider">
+                Condições dinâmicas{" "}
+                <span className="text-muted-foreground font-normal normal-case">(opcional)</span>
+              </Label>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 gap-1 text-xs"
+                onClick={() =>
+                  setConditionRules([
+                    ...conditionRules,
+                    { type: "station_completed", count: 1 },
+                  ])
+                }
+              >
+                <Plus className="w-3 h-3" /> Adicionar Regra
+              </Button>
+            </div>
+
+            {conditionRules.length === 0 ? (
+              <p className="text-[11px] text-muted-foreground">
+                Sem condições — usa trigger_type / trigger_value acima.
+              </p>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {conditionRules.map((rule, i) => (
+                  <div
+                    key={i}
+                    className="grid grid-cols-[1fr_1fr_auto_72px_32px] gap-2 items-end p-3 rounded-xl border border-border/60 bg-muted/30"
+                  >
+                    {/* Área */}
+                    <div>
+                      <Label className="text-[10px]">Área</Label>
+                      <select
+                        value={rule.area ?? ""}
+                        onChange={(e) => {
+                          const next = [...conditionRules];
+                          next[i] = { ...next[i], area: e.target.value || undefined };
+                          setConditionRules(next);
+                        }}
+                        className="mt-1 w-full h-8 rounded-md border border-input bg-background px-2 text-xs focus:outline-none focus:ring-2 focus:ring-ring"
+                      >
+                        <option value="">Qualquer</option>
+                        {MISSION_AREAS.map((a) => (
+                          <option key={a} value={a}>{a}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Papel */}
+                    <div>
+                      <Label className="text-[10px]">Papel</Label>
+                      <select
+                        value={rule.role ?? ""}
+                        onChange={(e) => {
+                          const next = [...conditionRules];
+                          const val  = e.target.value as "medico" | "paciente" | "";
+                          next[i] = { ...next[i], role: val || undefined };
+                          setConditionRules(next);
+                        }}
+                        className="mt-1 w-full h-8 rounded-md border border-input bg-background px-2 text-xs focus:outline-none focus:ring-2 focus:ring-ring"
+                      >
+                        <option value="">Qualquer</option>
+                        <option value="medico">Médico</option>
+                        <option value="paciente">Paciente</option>
+                      </select>
+                    </div>
+
+                    {/* Multiplayer */}
+                    <div className="flex flex-col items-center gap-1">
+                      <Label className="text-[10px]">Multi</Label>
+                      <input
+                        type="checkbox"
+                        checked={rule.multiplayer ?? false}
+                        onChange={(e) => {
+                          const next = [...conditionRules];
+                          next[i] = {
+                            ...next[i],
+                            multiplayer: e.target.checked ? true : undefined,
+                          };
+                          setConditionRules(next);
+                        }}
+                        className="rounded mt-1"
+                      />
+                    </div>
+
+                    {/* Quantidade */}
+                    <div>
+                      <Label className="text-[10px]">Qtd.</Label>
+                      <Input
+                        type="number"
+                        min={1}
+                        value={rule.count}
+                        onChange={(e) => {
+                          const next = [...conditionRules];
+                          next[i] = { ...next[i], count: Math.max(1, Number(e.target.value)) };
+                          setConditionRules(next);
+                        }}
+                        className="mt-1 h-8 text-xs"
+                      />
+                    </div>
+
+                    {/* Remover */}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConditionRules(conditionRules.filter((_, j) => j !== i))
+                      }
+                      className="self-end pb-1 text-destructive hover:text-destructive/70 transition-colors"
+                      title="Remover regra"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <DialogFooter className="mt-4">
             <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancelar</Button>
             <Button onClick={handleSave} disabled={saving}>
