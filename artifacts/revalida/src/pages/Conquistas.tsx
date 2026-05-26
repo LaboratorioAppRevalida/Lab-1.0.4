@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useTraining } from "@/contexts/TrainingContext";
 import { useAuth } from "@/contexts/AuthContext";
@@ -57,6 +57,16 @@ const PERIOD_TONE: Record<MissionPeriod, string> = {
   especial: "from-fuchsia-500/15 to-fuchsia-500/5 border-fuchsia-400/30 text-fuchsia-700 dark:text-fuchsia-300",
 };
 
+// ── Debug silencioso (apenas DEV) ────────────────────────────────────────────
+
+const cdbg = import.meta.env.DEV
+  ? (...args: unknown[]) => console.debug("[Conquistas]", ...args)
+  : () => {};
+
+// ── Intervalo mínimo entre refetches (ms) ─────────────────────────────────────
+
+const MIN_REFETCH_INTERVAL_MS = 2500;
+
 export default function Conquistas() {
   const { history } = useTraining();
   const { profile, user, reloadProfile } = useAuth();
@@ -64,6 +74,11 @@ export default function Conquistas() {
   const refresh = () => force((x) => x + 1);
   const [activePeriod, setActivePeriod] = useState<MissionPeriod>("diario");
   const [celebrate, setCelebrate] = useState<{ xp: number; titulo: string } | null>(null);
+
+  // ── Controle de refetch reativo ───────────────────────────────────────────────
+  const inflightRef     = useRef(false);
+  const lastFetchRef    = useRef(0);
+  const fetchVersionRef = useRef(0);
 
   // ── Missões: Supabase como fonte principal, MISSIONS[] como fallback ─────────
   const [missions, setMissions]       = useState<Mission[]>(MISSIONS);
@@ -95,18 +110,70 @@ export default function Conquistas() {
     return () => { cancelled = true; };
   }, []);
 
-  // ── Progresso persistido: Supabase com fallback silencioso ───────────────────
+  // ── Progresso persistido: Supabase como fonte autoritativa ──────────────────
   const [dbProgress, setDbProgress] = useState<ProgressMap | null>(null);
 
-  useEffect(() => {
+  /**
+   * Busca o progresso atualizado do Supabase com:
+   *   - guarda de inflight (sem fetches simultâneos)
+   *   - debounce mínimo de MIN_REFETCH_INTERVAL_MS
+   *   - versionamento para ignorar respostas obsoletas
+   */
+  const refreshMissionProgress = useCallback(async (reason: string) => {
     const userId = user?.id;
     if (!userId) return;
-    let cancelled = false;
-    fetchUserMissionProgress(userId)
-      .then((map) => { if (!cancelled) setDbProgress(map); })
-      .catch(()  => { if (!cancelled) setDbProgress(new Map()); });
-    return () => { cancelled = true; };
-  }, [user?.id]);
+    if (inflightRef.current) {
+      cdbg(`refetch blocked (inflight) — reason: ${reason}`);
+      return;
+    }
+    const now = Date.now();
+    if (now - lastFetchRef.current < MIN_REFETCH_INTERVAL_MS) {
+      cdbg(`refetch debounced — reason: ${reason}`);
+      return;
+    }
+    cdbg(`refetch triggered by: ${reason}`);
+    inflightRef.current = true;
+    const myVersion = ++fetchVersionRef.current;
+    try {
+      const map = await fetchUserMissionProgress(userId);
+      if (fetchVersionRef.current === myVersion) {
+        setDbProgress(map);
+        lastFetchRef.current = Date.now();
+      }
+    } catch {
+      // silencioso — mantém dbProgress anterior
+    } finally {
+      if (fetchVersionRef.current === myVersion) {
+        inflightRef.current = false;
+      }
+    }
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Fetch inicial ao montar ou quando o userId muda
+  useEffect(() => {
+    refreshMissionProgress("mount");
+  }, [refreshMissionProgress]);
+
+  // Listeners reativos: visibilitychange, focus, missions-updated
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        refreshMissionProgress("visibility");
+      }
+    };
+    const onFocus           = () => refreshMissionProgress("focus");
+    const onMissionsUpdated = () => refreshMissionProgress("missions-updated");
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("missions-updated", onMissionsUpdated);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("missions-updated", onMissionsUpdated);
+    };
+  }, [refreshMissionProgress]);
 
   // ── Sync legado → Supabase (fire-and-forget) ─────────────────────────────────
   useEffect(() => {

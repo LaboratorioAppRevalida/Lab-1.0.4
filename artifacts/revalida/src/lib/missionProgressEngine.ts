@@ -209,6 +209,11 @@ export async function processMissionProgressAfterSession(
     await Promise.allSettled(
       targets.map((m) => evaluateAndPersistMission(userId, m, history)),
     );
+    // Notifica a UI que o progresso foi persistido
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("missions-updated"));
+      dbg("missions-updated dispatched");
+    }
   } catch (e) {
     dbg("processMissionProgressAfterSession error:", e);
   }
