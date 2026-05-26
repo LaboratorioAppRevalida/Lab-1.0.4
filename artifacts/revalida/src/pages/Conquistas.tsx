@@ -38,7 +38,6 @@ import {
   fetchUserMissionProgress,
   claimMissionReward,
   syncLegacyMissionProgress,
-  upsertMissionProgress,
   type ProgressMap,
 } from "@/lib/missionProgressService";
 import { grantXp } from "@/lib/gamificationService";
@@ -115,20 +114,6 @@ export default function Conquistas() {
     if (!userId || missionsLoading) return;
     syncLegacyMissionProgress(userId, missions).catch(() => {/*silencioso*/});
   }, [user?.id, missionsLoading, missions]);
-
-  // ── Avalia e persiste missões com conditions quando history muda ─────────────
-  useEffect(() => {
-    const userId = user?.id;
-    if (!userId || history.length === 0 || dbMissionsMap.size === 0) return;
-
-    for (const [key, dbMission] of dbMissionsMap) {
-      const conditions = parseConditions(dbMission.conditions);
-      if (!conditions) continue;
-      const cp = evaluateMissionProgress(conditions, history);
-      upsertMissionProgress(userId, key, cp.totalProgress, cp.totalTarget, cp.allDone)
-        .catch(() => {/*silencioso*/});
-    }
-  }, [user?.id, history.length, dbMissionsMap]);
 
   // ── XP e nível ───────────────────────────────────────────────────────────────
   const xp     = profile?.xp_total ?? 0;

@@ -30,6 +30,10 @@ import { fetchProfile } from "@/lib/profileService";
 import { trackEvent } from "@/lib/analyticsService";
 import { useSessionHeartbeat } from "@/hooks/useSessionHeartbeat";
 import { evaluateAutomaticTitles } from "@/lib/titleService";
+import {
+  processMissionProgressAfterSession,
+  processLoginMissionProgress,
+} from "@/lib/missionProgressEngine";
 
 export type { IncomingInvite };
 
@@ -1044,6 +1048,7 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     try {
       const sessions = await fetchSessions(uid);
       setHistory(sessions);
+      processLoginMissionProgress(uid, sessions).catch(() => {/* silencioso */});
     } catch (e) {
       console.warn("[TrainingContext] loadHistory error:", e);
     } finally {
@@ -1321,6 +1326,7 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
         .then(() => {
           reloadProfile();
           evaluateAutomaticTitles(userId, historyForTitles).catch(() => {/* silencioso */});
+          processMissionProgressAfterSession(userId, historyForTitles).catch(() => {/* silencioso */});
         })
         .catch((e) => {
           console.warn("[TrainingContext] Error saving session to Supabase:", e);

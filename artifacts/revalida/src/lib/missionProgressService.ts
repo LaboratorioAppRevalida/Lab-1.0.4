@@ -19,14 +19,15 @@ import type { Mission } from "./gamificationStorage";
 export type ProgressRow = {
   id: string;
   userId: string;
-  missionId: string;    // UUID da linha em public.missions
-  missionKey: string;   // slug (ou UUID) — chave usada em Conquistas.tsx
+  missionId: string;       // UUID da linha em public.missions
+  missionKey: string;      // slug (ou UUID) — chave usada em Conquistas.tsx
   progress: number;
   target: number;
   completed: boolean;
   claimed: boolean;
   completedAt: string | null;
   claimedAt: string | null;
+  lastEvaluatedAt: string | null;
 };
 
 /** Map<missionKey, ProgressRow> — chave = Mission.id (slug ou UUID) */
@@ -80,16 +81,17 @@ export async function fetchUserMissionProgress(
     if (!key) continue;
 
     map.set(key, {
-      id:          row.id as string,
-      userId:      row.user_id as string,
-      missionId:   row.mission_id as string,
-      missionKey:  key,
-      progress:    row.progress as number,
-      target:      row.target as number,
-      completed:   row.completed as boolean,
-      claimed:     row.claimed as boolean,
-      completedAt: row.completed_at as string | null,
-      claimedAt:   row.claimed_at as string | null,
+      id:              row.id as string,
+      userId:          row.user_id as string,
+      missionId:       row.mission_id as string,
+      missionKey:      key,
+      progress:        row.progress as number,
+      target:          row.target as number,
+      completed:       row.completed as boolean,
+      claimed:         row.claimed as boolean,
+      completedAt:     row.completed_at as string | null,
+      claimedAt:       row.claimed_at as string | null,
+      lastEvaluatedAt: (row.last_evaluated_at as string | null) ?? null,
     });
   }
 
