@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, useEffect } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,11 +19,14 @@ import {
   Camera,
   Loader2,
   Check,
+  Trophy,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useLocation } from "wouter";
 import { uploadFile, resolveImage } from "@/lib/storageService";
 import { logError } from "@/lib/errorLogger";
+import { getUserTitles, equipTitle, type DbTitle, type DbUserTitle } from "@/lib/titleService";
+import { TitleBadge } from "@/components/gamification/TitleBadge";
 
 type EditForm = {
   name: string;
@@ -48,6 +51,29 @@ export default function Perfil() {
     phone: "",
     birth_date: "",
   });
+
+  const [userTitles, setUserTitles] = useState<(DbUserTitle & { title: DbTitle })[]>([]);
+  const [equippingId, setEquippingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    getUserTitles(user.id).then(setUserTitles).catch(() => setUserTitles([]));
+  }, [user?.id]);
+
+  const handleEquip = async (titleId: string) => {
+    if (!user?.id || equippingId) return;
+    setEquippingId(titleId);
+    try {
+      await equipTitle(user.id, titleId);
+      const updated = await getUserTitles(user.id);
+      setUserTitles(updated);
+      toast.success("Título equipado!");
+    } catch {
+      toast.error("Erro ao equipar título");
+    } finally {
+      setEquippingId(null);
+    }
+  };
 
   const isAdmin = user?.role === "admin";
   const avatarUrl = profile?.avatar_url ?? user?.avatarUrl;
@@ -341,6 +367,46 @@ export default function Perfil() {
                   )}
                 </Button>
               </div>
+            </div>
+          )}
+
+          {/* Meus Títulos */}
+          {userTitles.length > 0 && (
+            <div className="mt-6 pt-6 border-t">
+              <div className="flex items-center gap-2 mb-3">
+                <Trophy className="w-4 h-4 text-amber-500" />
+                <h3 className="font-semibold text-base">Meus Títulos</h3>
+                <span className="text-xs text-muted-foreground font-medium ml-auto">
+                  {userTitles.length} desbloqueado{userTitles.length !== 1 ? "s" : ""}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {userTitles.map((ut) => {
+                  const isEquipped = ut.is_equipped;
+                  const isLoading = equippingId === ut.title_id;
+                  return (
+                    <button
+                      key={ut.id}
+                      onClick={() => !isEquipped && handleEquip(ut.title_id)}
+                      disabled={isEquipped || !!equippingId}
+                      title={isEquipped ? "Equipado" : "Equipar"}
+                      className={[
+                        "transition-all rounded-full border",
+                        isEquipped
+                          ? "ring-2 ring-offset-1 cursor-default opacity-100"
+                          : "opacity-70 hover:opacity-100 hover:scale-105 cursor-pointer",
+                        isLoading ? "animate-pulse" : "",
+                      ].join(" ")}
+                      style={{ borderColor: ut.title.color, outlineColor: ut.title.color }}
+                    >
+                      <TitleBadge title={ut.title} size="md" />
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-muted-foreground mt-2">
+                Clique num título para equipá-lo. O título equipado aparece no seu perfil e rankings.
+              </p>
             </div>
           )}
 

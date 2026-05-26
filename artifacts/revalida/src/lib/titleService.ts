@@ -108,11 +108,10 @@ export async function deleteTitle(id: string): Promise<void> {
 export async function unlockTitle(userId: string, titleId: string): Promise<void> {
   const { error } = await supabase
     .from("user_titles")
-    .insert({ user_id: userId, title_id: titleId })
-    .throwOnError();
+    .insert({ user_id: userId, title_id: titleId });
 
   // Ignora violação de unicidade (23505 = unique_violation)
-  if (error && !error.code?.startsWith("23505")) throw error;
+  if (error && !String(error.code ?? "").startsWith("23505")) throw error;
 }
 
 /**
@@ -165,7 +164,7 @@ export async function fetchEquippedTitlesByUserIds(
     .in("user_id", userIds);
   if (error) throw error;
   const map = new Map<string, DbTitle>();
-  for (const row of (data ?? []) as Array<{ user_id: string; title: DbTitle }>) {
+  for (const row of (data ?? []) as unknown as Array<{ user_id: string; title: DbTitle }>) {
     if (row.title) map.set(row.user_id, row.title);
   }
   return map;
